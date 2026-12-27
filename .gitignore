@@ -1,0 +1,5 @@
+.env
+.venv/
+__pycache__/
+.solar_alert_state.json
+.solar_alert_state.tmp
