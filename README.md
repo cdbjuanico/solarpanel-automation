@@ -9,6 +9,11 @@ energy status messages to a Telegram chat.
 - Reports current time (Asia/Manila), battery level, power source, current
   household usage, and daily grid energy purchased.
 - Calculates battery power from `BMSVoltage × BMSCurrent`.
+- Sends the base status message every run, even when no alert threshold or
+  power-source transition is triggered.
+- When solar and battery are both supplying the home, reports home usage and
+  an estimated split between solar and battery. Solar is allocated up to its
+  live generation, with the remaining load assigned to the battery.
 - Sends alerts when:
   - Household load exceeds 3,500 W.
   - Battery state of charge reaches 25% or lower, or 95% or higher.
@@ -20,8 +25,9 @@ energy status messages to a Telegram chat.
   charge/discharge energy, and lifetime solar production.
 - Prints inverter metrics and any outgoing Telegram message in the run log.
 
-Grid, solar, and battery transition alerts are stateful, so they are sent when a
-condition starts rather than on every run while it continues. The state file is
+Alerts appear immediately after the timestamp in each message. Grid, solar,
+and battery transition alerts are stateful, so they are sent when a condition
+starts rather than on every run while it continues. The state file is
 `.solar_alert_state.json` and is ignored by Git.
 
 ## Configure and run locally
@@ -38,6 +44,17 @@ Requires Python 3.12 or newer.
    py -m pip install -r requirements.txt
    py "telegram script.py"
    ```
+
+To keep polling locally, run:
+
+   ```powershell
+   py "telegram script.py" --loop
+   ```
+
+Loop mode checks immediately and then every five minutes. Keep the terminal
+open while it runs; press **Ctrl+C** to stop. If GitHub Actions is also
+enabled, both may send alerts, so disable one scheduler to avoid duplicate
+checks and messages.
 
 Never commit `.env` or share its contents. It is excluded by `.gitignore`.
 
