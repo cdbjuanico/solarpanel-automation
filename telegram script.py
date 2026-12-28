@@ -1,6 +1,9 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pprint import pformat
 from pathlib import Path
@@ -9,6 +12,37 @@ import requests
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).with_name(".env"))
+
+
+def run_local_loop():
+    interval_seconds = 5 * 60
+    next_run = time.monotonic()
+    print("Local polling enabled: checking now and every 5 minutes. Press Ctrl+C to stop.")
+
+    try:
+        while True:
+            delay = next_run - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+
+            print(f"\nStarting local inverter check at {datetime.now().astimezone():%Y-%m-%d %H:%M:%S}.")
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve())],
+                check=False,
+            )
+            if result.returncode:
+                print(f"Inverter check failed with exit code {result.returncode}; will retry next interval.")
+
+            next_run += interval_seconds
+            if next_run <= time.monotonic():
+                next_run = time.monotonic() + interval_seconds
+    except KeyboardInterrupt:
+        print("\nLocal polling stopped.")
+
+
+if __name__ == "__main__" and "--loop" in sys.argv:
+    run_local_loop()
+    raise SystemExit(0)
 
 
 def required_config(name):
@@ -49,6 +83,7 @@ LOW_BATTERY_PCT = 25      # Alert when battery drops to or below 25%
 HIGH_BATTERY_PCT = 95     # Alert when battery reaches or exceeds 95%
 ALERT_ON_GRID_IMPORT = True
 ALERT_ON_SOLAR_BATTERY_CHARGING = True
+SEND_BASE_MESSAGE_EVERY_RUN = True
 GRID_IMPORT_THRESHOLD_W = 50
 GRID_NEAR_ZERO_THRESHOLD_W = 50
 REPORT_TIMEZONE = timezone(timedelta(hours=8), "Asia/Manila")
@@ -210,7 +245,7 @@ if (
 
 if battery_discharging and not previous_state.get("battery_discharging", False):
     alerts.append(
-        "🔋 Battery started powering your home "
+        "🔋 Battery is powering your home "
         f"({metrics['BMSVoltage'] * metrics['BMSCurrent']:,.0f} W)."
     )
 
@@ -226,15 +261,35 @@ current_state = {
 }
 
 # 4. Build and print a time-stamped status before attempting Telegram delivery
-if alerts or daily_summary_due:
+if SEND_BASE_MESSAGE_EVERY_RUN or alerts or daily_summary_due:
+    home_usage_watts = max(metrics["TotalConsumptionPower"], 0)
+    solar_to_home_watts = min(
+        max(metrics["TotalDCInputPower"], 0),
+        home_usage_watts,
+    )
+    solar_and_battery_powering_home = (
+        not grid_importing
+        and battery_discharging
+        and solar_to_home_watts > 0
+        and solar_to_home_watts < home_usage_watts
+    )
+    battery_to_home_watts = home_usage_watts - solar_to_home_watts
+
     if grid_importing:
         power_status = (
             f"Power Source: Grid | Current Usage: "
             f"{format_watts(metrics, 'TotalConsumptionPower')}"
         )
+    elif solar_and_battery_powering_home:
+        power_status = (
+            "Power Source: Solar + Battery | Current Usage: "
+            f"{format_watts(metrics, 'TotalConsumptionPower')}"
+        )
     elif battery_discharging:
-        battery_power = metrics["BMSVoltage"] * metrics["BMSCurrent"]
-        power_status = f"Power: Battery | {battery_power:,.0f} W"
+        power_status = (
+            "Power Source: Battery | Current Usage: "
+            f"{format_watts(metrics, 'TotalConsumptionPower')}"
+        )
     elif solar_charging:
         battery_charge_power = abs(metrics["BMSVoltage"] * metrics["BMSCurrent"])
         power_status = (
@@ -263,10 +318,17 @@ if alerts or daily_summary_due:
         f"Total energy purchased today: {format_energy(metrics, 'DailyEnergyPurchased')}.",
     ])
 
-    if not grid_importing and metrics["TotalDCInputPower"] > 0:
+    if solar_and_battery_powering_home:
+        message_lines.extend(
+            [
+                f"From solar: {solar_to_home_watts:,.0f} W.",
+                f"From battery: {battery_to_home_watts:,.0f} W.",
+            ]
+        )
+    elif not grid_importing and metrics["TotalDCInputPower"] > 0:
         message_lines.insert(
             3,
-            f"Solar: {format_watts(metrics, 'TotalDCInputPower')}.",
+            f"Solar Energy Production: {format_watts(metrics, 'TotalDCInputPower')}.",
         )
 
     if daily_summary_due:
